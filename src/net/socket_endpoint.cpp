@@ -2,11 +2,14 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <netinet/in.h>
+#include <span>
 #include <string_view>
 #include <sys/socket.h>
 
@@ -127,7 +130,7 @@ namespace lynx::net
 	 */
 	std::expected<endpoint, endpoint_error> endpoint::create(const sockaddr_storage& storage, socklen_t len) noexcept
 	{
-		if (len < sizeof(storage.ss_family) || len > sizeof(storage))
+		if (len < (offsetof(sockaddr_storage, ss_family) + sizeof(storage.ss_family)) || len > sizeof(storage))
 		{
 			return std::unexpected{endpoint_error::invalid_address_len};
 		}
@@ -231,14 +234,16 @@ namespace lynx::net
 
 	socklen_t endpoint::to_native(sockaddr_storage& out) const noexcept
 	{
-		socklen_t size{};
+		std::memset(&out, 0, sizeof(out));
 
 		switch (family)
 		{
 		case ip_family::ipv4:
 		{
 			sockaddr_in addr{
+#if defined(__APPLE__)
 				.sin_len = sizeof(addr),
+#endif
 				.sin_family = AF_INET,
 				.sin_port = htons(port),
 			};
@@ -253,7 +258,12 @@ namespace lynx::net
 		case ip_family::ipv6:
 		{
 
-			sockaddr_in6 addr{.sin6_len = sizeof(addr), .sin6_family = AF_INET6, .sin6_port = htons(port)};
+			sockaddr_in6 addr{
+#if defined(__APPLE__)
+				.sin6_len = sizeof(addr),
+#endif
+				.sin6_family = AF_INET6,
+				.sin6_port = htons(port)};
 
 			std::memcpy(&addr.sin6_addr, ip.data(), sizeof(addr.sin6_addr));
 
@@ -265,6 +275,68 @@ namespace lynx::net
 		default:
 			return 0;
 		}
+	}
+
+	std::expected<std::string_view, endpoint_error> endpoint::format_to_str(std::span<char> out) const noexcept
+	{
+		if (out.empty())
+		{
+			return std::unexpected{endpoint_error::buffer_too_small};
+		}
+
+		int native_family{};
+		// reserve extra spaces for [, ] and :
+		std::size_t min_size{MAX_PORT_DIGITS + 3};
+
+		switch (family)
+		{
+		case ip_family::ipv4:
+		{
+			native_family = AF_INET;
+			min_size += (static_cast<std::size_t>(INET_ADDRSTRLEN));
+			break;
+		}
+
+		case ip_family::ipv6:
+		{
+			native_family = AF_INET6;
+			min_size += (static_cast<std::size_t>(INET6_ADDRSTRLEN));
+			break;
+		}
+
+		default:
+		{
+			return std::unexpected{endpoint_error::unsupported_family};
+		}
+		}
+
+		if (out.size() < min_size)
+		{
+			return std::unexpected{endpoint_error::buffer_too_small};
+		}
+
+		char* ip_str{out.data()};
+		size_t write_idx{0};
+
+		ip_str[write_idx] = '[';
+		write_idx = (write_idx + 1);
+
+		if (!inet_ntop(native_family, ip.data(), &ip_str[write_idx], static_cast<socklen_t>(out.size())))
+		{
+			return std::unexpected{endpoint_error::conversion_failed};
+		}
+
+		write_idx += strlen(ip_str);
+
+		ip_str[write_idx] = ']';
+		write_idx = (write_idx + 1);
+
+		ip_str[write_idx] = ':';
+		write_idx = (write_idx + 1);
+
+		auto [ptr, ec]{std::to_chars(&ip_str[write_idx], ip_str + out.size(), port)};
+
+		return std::string_view{out.data(), out.size()};
 	}
 
 } // namespace lynx::net
