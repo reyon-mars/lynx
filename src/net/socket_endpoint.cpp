@@ -1,17 +1,4 @@
-#include "net/socket_endpoint.hpp"
-#include <algorithm>
-#include <arpa/inet.h>
-#include <array>
-#include <charconv>
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <expected>
-#include <limits>
-#include <netinet/in.h>
-#include <span>
-#include <string_view>
-#include <sys/socket.h>
+
 
 /***********************************************************
  *  ____   ___   ____ _  _______ _____                     *
@@ -25,6 +12,21 @@
  * | |___| |\  | |_| |  __/| |_| | || |\  | | |            *
  * |_____|_| \_|____/|_|    \___/___|_| \_| |_|            *
  ***********************************************************/
+
+#include "net/socket_endpoint.hpp"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <array>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <netinet/in.h>
+#include <span>
+#include <string_view>
+#include <sys/socket.h>
+#include <system_error>
 
 namespace lynx::net
 {
@@ -232,14 +234,41 @@ namespace lynx::net
 		return endpoint{family, ip, port};
 	}
 
+	/*
+	 * Converts this portable endpoint into a native sockaddr structure.
+	 *
+	 * out is cleared before it is populated so every byte that is not
+	 * initialized by the selected address-family branch remains at its
+	 * zero-initialized value. The endpoint family determines whether the
+	 * result is a native sockaddr_in or sockaddr_in6 structure.
+	 *
+	 * IPv4 copies the 32-bit address and host-port value into their
+	 * network-order native fields. IPv6 performs the equivalent operation
+	 * for the 128-bit address and native IPv6 port fields. On macOS, the
+	 * native sin_len or sin6_len field is set to the exact structure size.
+	 *
+	 * A positive return value is the size of the populated sockaddr_in or
+	 * sockaddr_in6 structure. Unsupported or invalid endpoint families
+	 * leave out zero-initialized and return zero.
+	 */
 	socklen_t endpoint::to_native(sockaddr_storage& out) const noexcept
 	{
+		/*
+		 * Zero the destination before the family-specific branch writes a
+		 * native structure over it. This prevents stale or partially set
+		 * bytes from remaining in the sockaddr_storage result.
+		 */
 		std::memset(&out, 0, sizeof(out));
 
 		switch (family)
 		{
 		case ip_family::ipv4:
 		{
+			/*
+			 * Initialize the IPv4 structure with AF_INET, convert the endpoint
+			 * port from host to network byte order, and on macOS record the
+			 * complete native sockaddr_in size in sin_len.
+			 */
 			sockaddr_in addr{
 #if defined(__APPLE__)
 				.sin_len = sizeof(addr),
@@ -248,16 +277,29 @@ namespace lynx::net
 				.sin_port = htons(port),
 			};
 
+			/*
+			 * Copy only the 32-bit IPv4 address. The remaining bytes in the
+			 * endpoint's fixed 16-byte address buffer belong to the portable
+			 * representation and are not part of sockaddr_in.
+			 */
 			std::memcpy(&addr.sin_addr, ip.data(), sizeof(addr.sin_addr));
 
 			std::memcpy(&out, &addr, sizeof(addr));
 
+			/*
+			 * Return the exact native structure length for callers that use
+			 * the result as a socklen_t passed to socket APIs.
+			 */
 			return sizeof(addr);
 		}
 
 		case ip_family::ipv6:
 		{
-
+			/*
+			 * Initialize the IPv6 structure with AF_INET6, convert the endpoint
+			 * port from host to network byte order, and on macOS record the
+			 * complete native sockaddr_in6 size in sin6_len.
+			 */
 			sockaddr_in6 addr{
 #if defined(__APPLE__)
 				.sin6_len = sizeof(addr),
@@ -265,78 +307,171 @@ namespace lynx::net
 				.sin6_family = AF_INET6,
 				.sin6_port = htons(port)};
 
+			/*
+			 * Copy all 16 bytes of the endpoint address into sin6_addr. The
+			 * source already uses network byte order from create().
+			 */
 			std::memcpy(&addr.sin6_addr, ip.data(), sizeof(addr.sin6_addr));
 
 			std::memcpy(&out, &addr, sizeof(addr));
 
+			/*
+			 * Return the exact native structure length for callers that use
+			 * the result as a socklen_t passed to socket APIs.
+			 */
 			return sizeof(addr);
 		}
 
 		default:
+			/*
+			 * Unsupported families cannot be represented by a native
+			 * sockaddr_in or sockaddr_in6 structure and are reported as zero.
+			 */
 			return 0;
 		}
 	}
 
+	/*
+	 * Formats this endpoint as an IP-address-and-port string in out.
+	 *
+	 * The result has the conventional IPv4 form "address:port" and the
+	 * conventional IPv6 form "[address]:port". IPv6 brackets keep the
+	 * colon-separated address unambiguous when it is followed by a port.
+	 *
+	 * The caller supplies the output storage as a span. The function verifies
+	 * that the span is large enough for the address, separator characters,
+	 * and the maximum decimal representation of the 16-bit port before any
+	 * text is written. On success, it returns a string_view whose bounds
+	 * cover only the formatted characters, excluding unused trailing capacity.
+	 *
+	 * Unsupported endpoint families, undersized buffers, native address
+	 * conversion failures, and integer-formatting failures are reported
+	 * through endpoint_error rather than producing a partial string.
+	 */
 	std::expected<std::string_view, endpoint_error> endpoint::format_to_str(std::span<char> out) const noexcept
 	{
+		/*
+		 * An empty span cannot hold even the separator or one address byte.
+		 * Report this as a buffer-size error before initializing any family
+		 * or conversion state.
+		 */
 		if (out.empty())
 		{
 			return std::unexpected{endpoint_error::buffer_too_small};
 		}
 
+		/*
+		 * Initialize family-dependent conversion and sizing fields. The base
+		 * value reserves room for the port digits, while each family branch
+		 * adds its address text and required separators. The IPv6 flag controls
+		 * the opening and closing bracket output.
+		 */
 		int native_family{};
-		// reserve extra spaces for [, ] and :
-		std::size_t min_size{MAX_PORT_DIGITS + 3};
+		std::size_t required_buffer_size{MAX_PORT_DIGITS};
+		std::size_t ip_buffer_size{static_cast<std::size_t>(INET_ADDRSTRLEN)};
+		bool is_ipv6{false};
 
 		switch (family)
 		{
 		case ip_family::ipv4:
 		{
+			/*
+			 * AF_INET selects the 32-bit address conversion path. Besides the
+			 * colon separator, reserve INET_ADDRSTRLEN bytes for the longest
+			 * presentation-form IPv4 address including its terminating null.
+			 */
 			native_family = AF_INET;
-			min_size += (static_cast<std::size_t>(INET_ADDRSTRLEN));
+			required_buffer_size += (static_cast<std::size_t>(INET_ADDRSTRLEN) + 1);
 			break;
 		}
 
 		case ip_family::ipv6:
 		{
+			/*
+			 * AF_INET6 selects the 128-bit address conversion path. Reserve
+			 * room for two brackets, the colon separator, and the full
+			 * INET6_ADDRSTRLEN presentation buffer.
+			 */
 			native_family = AF_INET6;
-			min_size += (static_cast<std::size_t>(INET6_ADDRSTRLEN));
+			required_buffer_size += (static_cast<std::size_t>(INET6_ADDRSTRLEN) + 3);
+			ip_buffer_size = static_cast<std::size_t>(INET6_ADDRSTRLEN);
+			is_ipv6 = true;
 			break;
 		}
 
 		default:
 		{
+			/*
+			 * No native inet_ntop conversion exists for unsupported families.
+			 */
 			return std::unexpected{endpoint_error::unsupported_family};
 		}
 		}
 
-		if (out.size() < min_size)
+		/*
+		 * The size check includes every required separator and address byte,
+		 * not merely the text written to this point. This prevents inet_ntop,
+		 * bracket formatting, or std::to_chars from overflowing out.
+		 */
+		if (out.size() < required_buffer_size)
 		{
 			return std::unexpected{endpoint_error::buffer_too_small};
 		}
 
-		char* ip_str{out.data()};
-		size_t write_idx{0};
+		char* cursor{out.data()};
 
-		ip_str[write_idx] = '[';
-		write_idx = (write_idx + 1);
+		/*
+		 * IPv6 starts with an opening bracket. The cursor is advanced so
+		 * inet_ntop writes the address immediately after that bracket.
+		 */
+		if (is_ipv6)
+		{
+			*cursor = '[';
+			cursor++;
+		}
 
-		if (!inet_ntop(native_family, ip.data(), &ip_str[write_idx], static_cast<socklen_t>(out.size())))
+		/*
+		 * inet_ntop converts the stored binary address into presentation form
+		 * using the native family and the exact address buffer capacity.
+		 * Failure indicates that the native conversion could not be completed.
+		 */
+		if (!::inet_ntop(native_family, ip.data(), cursor, static_cast<socklen_t>(ip_buffer_size)))
 		{
 			return std::unexpected{endpoint_error::conversion_failed};
 		}
 
-		write_idx += strlen(ip_str);
+		cursor += strlen(cursor);
 
-		ip_str[write_idx] = ']';
-		write_idx = (write_idx + 1);
+		/*
+		 * Close an IPv6 bracket, then append the colon that separates the
+		 * formatted address from the decimal port.
+		 */
+		if (is_ipv6)
+		{
+			*cursor = ']';
+			cursor++;
+		}
 
-		ip_str[write_idx] = ':';
-		write_idx = (write_idx + 1);
+		*cursor = ':';
+		cursor++;
 
-		auto [ptr, ec]{std::to_chars(&ip_str[write_idx], ip_str + out.size(), port)};
+		/*
+		 * Format the 16-bit port with std::to_chars. The final supplied
+		 * character slot is excluded as a safety boundary, although the
+		 * explicit null terminator is written below after successful
+		 * conversion.
+		 */
+		const auto [ptr, ec]{std::to_chars(cursor, out.data() + out.size() - 1, port)};
 
-		return std::string_view{out.data(), out.size()};
+		if (ec != std::errc{})
+		{
+			return std::unexpected{endpoint_error::conversion_failed};
+		}
+
+		cursor = ptr;
+		*cursor = '\0';
+
+		return std::string_view{out.data(), static_cast<std::size_t>(cursor - out.data())};
 	}
 
 } // namespace lynx::net
