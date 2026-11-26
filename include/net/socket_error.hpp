@@ -10,6 +10,7 @@
  *************************************************************************/
 
 #include <cstdint>
+#include <expected>
 #include <system_error>
 
 namespace lynx::net
@@ -39,4 +40,15 @@ namespace lynx::net
 		socket_operation operation;
 	};
 
+	/*
+	 * Creates a socket_error for a failed socket operation.
+	 *
+	 * error is expected to contain an errno value. It is stored as a
+	 * std::error_code in the generic system category and paired with operation
+	 * so callers can identify both what failed and why it failed.
+	 */
+	[[nodiscard]] inline std::unexpected<socket_error> make_error(socket_operation operation, int os_error_no) noexcept
+	{
+		return std::unexpected{socket_error{std::error_code{os_error_no, std::generic_category()}, operation}};
+	}
 } // namespace lynx::net
