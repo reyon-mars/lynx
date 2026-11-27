@@ -37,47 +37,29 @@ namespace lynx::net
 	 * sockaddr types. The port is retained as an unsigned 16-bit value.
 	 *
 	 * Empty text, text that is too long for INET6_ADDRSTRLEN, unsupported
-	 * address families, and addresses that do not match the selected family
-	 * produce endpoint_error values. Successful construction stores the
-	 * requested family and the 16-byte binary address buffer.
+	 * address families, embedded null characters, and addresses that do not
+	 * match the selected family produce endpoint_error values. Successful
+	 * construction stores the requested family and the 16-byte binary address
+	 * buffer.
 	 */
 	std::expected<endpoint, endpoint_error> endpoint::create(const ip_family family,
-															 std::string_view ip,
-															 const uint16_t port) noexcept
+															 std::string_view ip_addr,
+															 const std::uint16_t port) noexcept
 	{
 		/*
 		 * Validate the source text before it is copied into native storage.
 		 * INET6_ADDRSTRLEN accommodates the longest supported presentation
 		 * address and includes space for the terminating null character.
-		 * Requiring ip.size() to be strictly less than this limit ensures
+		 * Requiring ip_addr.size() to be strictly less than this limit ensures
 		 * that every accepted string can receive its own terminator.
 		 */
-		if (ip.empty() || ip.length() >= INET6_ADDRSTRLEN || ip.find('\0') != std::string_view::npos)
+		if (ip_addr.empty() || ip_addr.length() >= INET6_ADDRSTRLEN || ip_addr.find('\0') != std::string_view::npos)
 		{
 			return std::unexpected{endpoint_error::invalid_ip};
 		}
 
-		/*
-		 * Copy the string_view into a fixed-size C-style character buffer.
-		 * inet_pton does not accept a string_view and requires a valid
-		 * null-terminated string. The array is initialized with null bytes
-		 * first, while the explicit terminator also records the exact copied
-		 * length for the native conversion call.
-		 */
-		std::array<char, INET6_ADDRSTRLEN> ip_str{};
-		std::ranges::copy(ip, ip_str.begin());
-		ip_str[ip.size()] = '\0';
-
-		std::array<std::byte, 16> numeric_ip{};
-
 		int native_family{};
 
-		/*
-		 * Translate the public, portable address-family enum into the
-		 * operating-system AF_INET or AF_INET6 constant. ip_family::none
-		 * and any future enum value are unsupported and stop construction
-		 * without calling inet_pton.
-		 */
 		switch (family)
 		{
 		case ip_family::ipv4:
@@ -93,26 +75,34 @@ namespace lynx::net
 		}
 
 		/*
-		 * Ask the operating system to convert the presentation address into
-		 * its binary network representation. AF_INET writes a 4-byte address
-		 * and AF_INET6 writes a 16-byte address into numeric_ip.
-		 *
-		 * A return value of one confirms a successful conversion. A zero
-		 * value means that the text is not a valid address for native_family,
-		 * and a negative value represents a native conversion failure.
-		 * Both non-one outcomes are reported through endpoint_error::invalid_ip.
+		 * Copy the string_view into a fixed-size C-style character buffer.
+		 * inet_pton does not accept a string_view and requires a valid
+		 * null-terminated string. The array is initialized with null bytes
+		 * first, and the explicit assignment at ip_addr.size() also guarantees
+		 * a terminator immediately after the copied text.
 		 */
+		std::array<char, INET6_ADDRSTRLEN> ip_str{};
+		std::ranges::copy(ip_addr, ip_str.begin());
+		ip_str[ip_addr.size()] = '\0';
+
+		/*
+		 * Convert the presentation address into its binary network representation.
+		 * AF_INET writes a 4-byte address and AF_INET6 writes a 16-byte address 
+		 * into numeric_ip.
+		 *
+		 * A return value of 1 confirms a successful conversion. Any other
+		 * return value, including 0 for an address-family mismatch or invalid
+		 * text and -1 for a native conversion failure, is reported as
+		 * endpoint_error::invalid_ip.
+		 */
+
+		std::array<std::byte, 16> numeric_ip{};
+
 		if (::inet_pton(native_family, ip_str.data(), numeric_ip.data()) != 1)
 		{
 			return std::unexpected{endpoint_error::invalid_ip};
 		}
 
-		/*
-		 * Construct the endpoint only after text and family validation have
-		 * succeeded. The private constructor receives the portable family,
-		 * binary address bytes, and port, without exposing native socket
-		 * structures or partially initialized endpoint state.
-		 */
 		return endpoint{family, numeric_ip, port};
 	}
 
@@ -225,12 +215,7 @@ namespace lynx::net
 			return std::unexpected{endpoint_error::unsupported_family};
 		}
 		}
-		/*
-		 * Complete construction only after the selected family branch has
-		 * successfully populated ip_family, ip, and port. Any validation or
-		 * decoding failure returns earlier, preventing a partial endpoint
-		 * from reaching the caller.
-		 */
+
 		return endpoint{family, ip, port};
 	}
 
@@ -242,10 +227,11 @@ namespace lynx::net
 	 * zero-initialized value. The endpoint family determines whether the
 	 * result is a native sockaddr_in or sockaddr_in6 structure.
 	 *
-	 * IPv4 copies the 32-bit address and host-port value into their
-	 * network-order native fields. IPv6 performs the equivalent operation
-	 * for the 128-bit address and native IPv6 port fields. On macOS, the
-	 * native sin_len or sin6_len field is set to the exact structure size.
+	 * IPv4 copies the 32-bit address and converts the port to network byte
+	 * order before storing it in sockaddr_in. IPv6 performs the equivalent
+	 * operation for the 128-bit address and sockaddr_in6 port field. On
+	 * macOS, the native sin_len or sin6_len field is set to the exact
+	 * structure size.
 	 *
 	 * A positive return value is the size of the populated sockaddr_in or
 	 * sockaddr_in6 structure. Unsupported or invalid endpoint families
@@ -315,10 +301,6 @@ namespace lynx::net
 
 			std::memcpy(&out, &addr, sizeof(addr));
 
-			/*
-			 * Return the exact native structure length for callers that use
-			 * the result as a socklen_t passed to socket APIs.
-			 */
 			return sizeof(addr);
 		}
 
@@ -350,11 +332,7 @@ namespace lynx::net
 	 */
 	std::expected<std::string_view, endpoint_error> endpoint::format_to_str(std::span<char> out) const noexcept
 	{
-		/*
-		 * An empty span cannot hold even the separator or one address byte.
-		 * Report this as a buffer-size error before initializing any family
-		 * or conversion state.
-		 */
+
 		if (out.empty())
 		{
 			return std::unexpected{endpoint_error::buffer_too_small};
@@ -377,8 +355,8 @@ namespace lynx::net
 		{
 			/*
 			 * AF_INET selects the 32-bit address conversion path. Besides the
-			 * colon separator, reserve INET_ADDRSTRLEN bytes for the longest
-			 * presentation-form IPv4 address including its terminating null.
+			 * colon separator, reserve INET_ADDRSTRLEN bytes. This includes
+			 * the longest presentation-form IPv4 address and its terminator.
 			 */
 			native_family = AF_INET;
 			required_buffer_size += (static_cast<std::size_t>(INET_ADDRSTRLEN) + 1);
@@ -389,8 +367,9 @@ namespace lynx::net
 		{
 			/*
 			 * AF_INET6 selects the 128-bit address conversion path. Reserve
-			 * room for two brackets, the colon separator, and the full
-			 * INET6_ADDRSTRLEN presentation buffer.
+			 * room for two brackets and the colon separator, plus the
+			 * INET6_ADDRSTRLEN bytes that include the longest address and
+			 * its terminating null.
 			 */
 			native_family = AF_INET6;
 			required_buffer_size += (static_cast<std::size_t>(INET6_ADDRSTRLEN) + 3);
@@ -440,7 +419,7 @@ namespace lynx::net
 			return std::unexpected{endpoint_error::conversion_failed};
 		}
 
-		cursor += strlen(cursor);
+		cursor += std::strlen(cursor);
 
 		/*
 		 * Close an IPv6 bracket, then append the colon that separates the
