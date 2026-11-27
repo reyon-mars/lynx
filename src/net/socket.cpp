@@ -1,7 +1,3 @@
-#include "net/socket.hpp"
-#include "net/socket_address.hpp"
-#include "net/socket_config.hpp"
-#include "net/socket_type.hpp"
 
 /**********************************************************
  *  ____   ___   ____ _  _______ _____                    *
@@ -13,12 +9,14 @@
  * Socket descriptor implementation and operations.       *
  **********************************************************/
 
+#include "net/socket.hpp"
+#include "net/socket_config.hpp"
+#include "net/socket_endpoint.hpp"
+#include "net/socket_error.hpp"
 #include <cerrno>
 #include <cstddef>
 #include <expected>
-#include <iostream>
 #include <span>
-#include <string>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <utility>
@@ -59,7 +57,7 @@ namespace lynx::net
 		if (static_cast<socket_handle>(fd) == invalid_socket_fd)
 		{
 			const int error{errno};
-			return make_error(socket_operation::create, error);
+			return make_socket_error(socket_operation::create, error);
 		}
 		return socket{fd};
 	};
@@ -68,98 +66,109 @@ namespace lynx::net
 	 * Converts the address to native form and binds the     
 	 * socket to that local endpoint.                        
 	 */
-	std::expected<void, socket_error> socket::bind(const socket_address& sock_addr) noexcept
+	std::expected<void, socket_error> socket::bind(const endpoint& ep) noexcept
 	{
-		const auto addr{sock_addr.to_sockaddr_in()};
-		if (::bind(sock_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0)
+		sockaddr_storage addr{};
+		const socklen_t addr_len{ep.to_native(addr)};
+
+		if (::bind(sock_fd, reinterpret_cast<const sockaddr*>(&addr), addr_len) < 0)
 		{
 			const int error{errno};
-			return make_error(socket_operation::bind, error);
+			return make_socket_error(socket_operation::bind, error);
 		}
 		return {};
 	}
 
-	/********************************************************
-	 * Switches the socket into passive listening mode.      *
-	 * Backlog controls the pending connection queue size.   *
-	 ********************************************************/
-	std::expected<void, socket_error> socket::listen(int backlog)
+	/*
+	 * Switches the socket into passive listening mode.      
+	 * Backlog controls the pending connection queue size.   
+	 */
+	std::expected<void, socket_error> socket::listen(int backlog) noexcept
 	{
-		if (sock_fd < 0)
-		{
-			throw net_except("Cannot listen: socket uninitialized.");
-		}
-
 		if (::listen(sock_fd, backlog) < 0)
 		{
-			throw net_except("Failed to listen: ");
+			const int error{errno};
+			return make_socket_error(socket_operation::listen, error);
 		}
-
-		std::cout << "socket is now listening...\n";
+		return {};
 	}
 
-	/********************************************************
-	 * Blocks until an incoming connection arrives, then     *
-	 * creates a socket that owns the accepted descriptor.   *
-	 ********************************************************/
-	std::expected<socket, socket_error> socket::accept()
+	/*
+	 * Blocks until an incoming connection arrives, then    
+	 * creates a socket that owns the accepted descriptor.  
+	 */
+	std::expected<accepted_connection, socket_error> socket::accept() noexcept
 	{
-		sockaddr_in client_addr{};
-		socklen_t client_len = sizeof(client_addr);
+		sockaddr_storage client_addr{};
+		socklen_t client_len{sizeof(client_addr)};
 
-		int client_fd = ::accept(sock_fd, reinterpret_cast<sockaddr*>(&client_addr), &client_len);
+		int client_fd{::accept(sock_fd, reinterpret_cast<sockaddr*>(&client_addr), &client_len)};
 
-		if (client_fd < 0)
+		if (client_fd == invalid_socket_fd)
 		{
-			throw net_except("Accept failed: ");
+			const int error{errno};
+			return make_socket_error(socket_operation::accept, error);
 		}
+
+		auto new_socket{socket(client_fd)};
+		auto client_endpoint{endpoint::create(client_addr, client_len)};
+
+		if (!client_endpoint)
+		{
+			return make_socket_error(socket_operation::accept, client_endpoint.error());
+		}
+
+		return accepted_connection{.sock{std::move(new_socket)}, .peer{std::move(*client_endpoint)}};
 	}
 
 	/********************************************************
 	 * Sends all remaining bytes in a loop. Interrupted      *
 	 * writes are retried; other failures return an error.   *
 	 ********************************************************/
-	std::expected<ssize_t, socket_error> socket::send(std::span<const std::byte> data)
+	std::expected<std::size_t, socket_error> socket::send(std::span<const std::byte> data) noexcept
 	{
-		size_t total_sent = 0;
+		std::size_t total_sent{0};
+
 		while (total_sent < data.size())
 		{
-			auto remaining = data.subspan(total_sent);
-			ssize_t sent = ::send(sock_fd, remaining.data(), remaining.size(), MSG_NOSIGNAL);
+			auto remaining{data.subspan(total_sent)};
+
+			auto sent{::send(sock_fd, remaining.data(), remaining.size(), MSG_NOSIGNAL)};
 
 			if (sent < 0)
 			{
 				if (errno == EINTR)
+				{
 					continue;
-
-				throw net_except("Send failed after " + std::to_string(total_sent) + " bytes: ");
+				}
+				const int error{errno};
+				return make_socket_error(socket_operation::send, error);
 			}
 
 			total_sent += static_cast<size_t>(sent);
 		}
-
-		return static_cast<int>(total_sent);
+		return std::size_t{total_sent};
 	}
 
 	/********************************************************
 	 * Performs one blocking receive operation. An empty     *
 	 * buffer returns zero without calling the OS.           *
 	 ********************************************************/
-	std::expected<ssize_t, socket_error> socket::receive(std::span<std::byte> buffer)
+	std::expected<std::size_t, socket_error> socket::receive(std::span<std::byte> buffer) noexcept
 	{
 		if (buffer.empty())
-			return 0;
+		{
+			return std::size_t{0};
+		}
 
-		ssize_t bytes_read = ::recv(sock_fd, buffer.data(), buffer.size(), 0);
+		auto bytes_read{::recv(sock_fd, buffer.data(), buffer.size(), 0)};
 
 		if (bytes_read < 0)
 		{
-			if (errno == EINTR)
-				return receive(buffer);
 
-			throw net_except("Receive failed: ");
+			const int error{errno};
+			return make_socket_error(socket_operation::receive, error);
 		}
-
-		return static_cast<int>(bytes_read);
+		return std::size_t{static_cast<size_t>(bytes_read)};
 	}
 } // namespace lynx::net
