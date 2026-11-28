@@ -1,21 +1,20 @@
 #include "utils/logger.hpp"
 #include "ui/color.hpp"
 #include <chrono>
-#include <iostream>
 #include <mutex>
+#include <print>
 #include <string_view>
 
 namespace lynx::utils
 {
-	std::mutex logger::log_mtx_;
+	std::mutex logger::log_mtx_{};
 
 	void logger::emit_log(std::string_view log_level, std::string_view log_msg, std::string_view log_color)
 	{
 		auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
 		{
 			std::scoped_lock<std::mutex> lock(log_mtx_);
-			std::cout
-				<< std::format("[{:%F %T}] {} {:<5}{} {}\n", now, log_color, log_level, ui::color::reset, log_msg);
+			std::println("[{:%F %T}] {} {:<5}{} {}", now, log_color, log_level, ui::color::reset, log_msg);
 		}
 	}
 
@@ -28,8 +27,9 @@ namespace lynx::utils
 	{
 		emit_log("ERROR", err_msg, ui::color::red);
 	}
+
 	void logger::log_warning(std::string_view warn_msg)
 	{
-		emit_log("WARNING", warn_msg, ui::color::blue);
+		emit_log("WARNING", warn_msg, ui::color::yellow);
 	}
 } // namespace lynx::utils
