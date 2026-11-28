@@ -69,9 +69,10 @@ namespace byte
 	template <byte_swappable T>
 	constexpr inline T byte_swap(T value) noexcept
 	{
-		auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
-		const std::size_t size{sizeof(T)};
-		for (std::size_t i{0}; i < size / 2; i++)
+		auto bytes{std::bit_cast<std::array<std::byte, sizeof(T)>>(value)};
+
+		const auto size{sizeof(T)};
+		for (auto i{0uz}; i < size / 2; ++i)
 		{
 			std::swap(bytes[i], bytes[size - i - 1]);
 		}
@@ -88,7 +89,7 @@ namespace byte
 	template <byte_swappable T>
 	constexpr inline T order_bytes(T value, byte_order order) noexcept
 	{
-		auto system_order = (is_little_endian() ? byte_order::little : byte_order::big);
+		auto system_order{(is_little_endian() ? byte_order::little : byte_order::big)};
 
 		if (system_order == order)
 		{
