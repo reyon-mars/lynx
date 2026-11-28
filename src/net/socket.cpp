@@ -163,11 +163,22 @@ namespace lynx::net
 
 		auto bytes_read{::recv(sock_fd, buffer.data(), buffer.size(), 0)};
 
-		if (bytes_read < 0)
+		while (bytes_read < 0)
 		{
-
 			const int error{errno};
-			return make_socket_error(socket_operation::receive, error);
+
+			switch (error)
+			{
+			case EINTR:
+			{
+				bytes_read = ::recv(sock_fd, buffer.data(), buffer.size(), 0);
+				break;
+			}
+			default:
+			{
+				return make_socket_error(socket_operation::receive, error);
+			}
+			}
 		}
 		return std::size_t{static_cast<size_t>(bytes_read)};
 	}
