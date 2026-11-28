@@ -17,7 +17,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace byte
+namespace lynx::byte
 {
 	/*
 	 * Identifies the byte layout used for a value.
@@ -98,4 +98,4 @@ namespace byte
 
 		return byte_swap<T>(value);
 	}
-} // namespace byte
+} // namespace lynx::byte
