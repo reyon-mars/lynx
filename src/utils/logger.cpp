@@ -1,12 +1,11 @@
 #include "utils/logger.hpp"
 #include "ui/color.hpp"
 #include <chrono>
-#include <format>
 #include <iostream>
 #include <mutex>
 #include <string_view>
 
-namespace utils
+namespace lynx::utils
 {
 	std::mutex logger::log_mtx_;
 
@@ -25,12 +24,12 @@ namespace utils
 		emit_log("LOG", msg, ui::color::blue);
 	}
 
-	void logger::log_err(std::string_view err_msg)
+	void logger::log_error(std::string_view err_msg)
 	{
 		emit_log("ERROR", err_msg, ui::color::red);
 	}
-	void logger::log_warn(std::string_view warn_msg)
+	void logger::log_warning(std::string_view warn_msg)
 	{
 		emit_log("WARNING", warn_msg, ui::color::blue);
 	}
-} // namespace utils
+} // namespace lynx::utils
