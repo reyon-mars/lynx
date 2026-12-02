@@ -20,7 +20,7 @@
 namespace lynx::byte
 {
 	/*
-	 * Identifies the byte layout used for a value.
+	 * enumerates byte order types
 	 */
 	enum class byte_order : std::uint8_t
 	{
@@ -31,8 +31,9 @@ namespace lynx::byte
 	/*
 	 * Determines the native byte order of the running system.
 	 *
-	 * The integer 0x01 is examined through a byte array. In a little-endian
-	 * system the first byte is 0x01; in a big-endian system it is 0x00.
+	 * The integer 0x01 is examined through a byte array using std::bit_cast.
+	 * In a little-endian system the first byte is 0x01;
+	 * in a big-endian system it is 0x00.
 	 */
 	[[nodiscard]] constexpr inline byte_order system_byte_order() noexcept
 	{
@@ -44,11 +45,9 @@ namespace lynx::byte
 	/*
 	 * Reports whether the native byte order is little-endian.
 	 */
-	constexpr inline bool is_little_endian() noexcept
+	constexpr inline bool is_little_endian_sys() noexcept
 	{
-		const std::uint16_t num{0x01};
-		const auto bytes{std::bit_cast<std::array<std::uint8_t, sizeof(std::uint16_t)>>(num)};
-		return bytes.front() == 1;
+		return system_byte_order() == byte_order::little;
 	}
 
 	/*
@@ -89,7 +88,7 @@ namespace lynx::byte
 	template <byte_swappable T>
 	constexpr inline T order_bytes(T value, byte_order order) noexcept
 	{
-		auto system_order{(is_little_endian() ? byte_order::little : byte_order::big)};
+		auto system_order{(is_little_endian_sys() ? byte_order::little : byte_order::big)};
 
 		if (system_order == order)
 		{
