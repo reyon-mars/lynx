@@ -7,7 +7,7 @@
  * |  _  | | |   | | |  __/    | |   | | |  __/| |___ ___) | *
  * |_| |_| |_|   |_| |_|       |_|   |_| |_|   |_____|____/  *
  *                                                           *
- * Shared enumerations and structures for HTTP message data. *
+ *     Shared types for HTTP request and response data.      *
  *************************************************************/
 
 #include <array>
@@ -15,161 +15,98 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
-#include <vector>
 
 namespace lynx::http
 {
 
-	/*
-	 * Separates HTTP/1.x message-line fields and header lines.
-	 *
-	 * This two-character sequence consists of a carriage return followed by a
-	 * line feed. It is also used between the header section and message body.
-	 */
-	constexpr std::string_view CRLF{"\r\n"};
+	inline constexpr std::string_view crlf{"\r\n"};
 
-	/*
-	 * Identifies the HTTP method in a request.
-	 *
-	 * UNKNOWN represents an absent, unsupported, or not-yet-parsed method.
-	 * The remaining enumerators correspond to the method names supported by
-	 * the parser and message model.
-	 */
 	enum class method : std::uint8_t
 	{
-		UNKNOWN,
+		INVALID,
 		GET,
 		HEAD,
 		POST,
 		PUT,
 		DELETE,
-		CONNECT,
 		OPTIONS,
-		TRACE,
-		PATCH,
-		QUERY,
 	};
 
-	/*
-	 * Contains the number of method enumerators.
-	 *
-	 * This value also determines the size of the lookup table in method_str().
-	 * It must be updated whenever method is extended or reordered.
-	 */
-	constexpr std::size_t method_type_count{11};
+	
 
-	/*
-	 * Returns the textual, wire-format name for a method.
-	 *
-	 * The returned string view refers to static storage and performs no
-	 * allocation. The caller must provide a value within the declared method
-	 * range; passing an out-of-range value is undefined array access.
-	 */
+	constexpr bool is_valid_method(http::method mthd)
+	{
+		switch (mthd)
+		{
+		case method::GET:
+		case method::HEAD:
+		case method::POST:
+		case method::PUT:
+		case method::DELETE:
+		case method::OPTIONS:
+			return true;
+
+		case method::INVALID:
+			return false;
+		}
+		return false;
+	}
+	inline constexpr std::array<std::string_view, 7> method_strings{
+		"INVALID",
+		"GET",
+		"HEAD",
+		"POST",
+		"PUT",
+		"DELETE",
+		"OPTIONS",
+	};
+
 	[[nodiscard]] constexpr std::string_view method_str(method method_) noexcept
 	{
-		static const std::array<std::string_view, method_type_count> method_strings{"UNKNOWN",
-																					"GET",
-																					"HEAD",
-																					"POST",
-																					"PUT",
-																					"DELETE",
-																					"CONNECT",
-																					"OPTIONS",
-																					"TRACE",
-																					"PATCH",
-																					"QUERY"};
+
 		return method_strings[static_cast<std::size_t>(method_)];
 	}
 
-	/*
-	 * Identifies an HTTP protocol version.
-	 *
-	 * invalid represents an unknown or not-yet-parsed version. The remaining
-	 * enumerators cover HTTP/0.9 through HTTP/3.0.
-	 */
 	enum class version : std::uint8_t
 	{
 		invalid,
-		http_0_9,
 		http_1_0,
 		http_1_1,
-		http_2,
-		http_3,
 	};
 
-	/*
-	 * Contains the number of version enumerators.
-	 *
-	 * This value determines the size of the lookup table in version_str().
-	 * It must be updated whenever version is extended or reordered.
-	 */
-	constexpr std::size_t version_type_count{6};
+	inline constexpr std::array<std::string_view, 3> version_strings{
+		"INVALID",
+		"HTTP/1.0",
+		"HTTP/1.1",
+	};
 
-	/*
-	 * Returns the textual, wire-format name for a protocol version.
-	 *
-	 * The returned string view refers to static storage and performs no
-	 * allocation. The caller must provide a value within the declared version
-	 * range; passing an out-of-range value is undefined array access.
-	 */
-	[[nodiscard]] constexpr std::string_view version_str(version version_) noexcept
+	[[nodiscard]] constexpr std::string_view version_str(version vers) noexcept
 	{
-		static const std::array<std::string_view, version_type_count> version_strings{"INVALID",
-																					  "HTTP/0.9",
-																					  "HTTP/1.0",
-																					  "HTTP/1.1",
-																					  "HTTP/2.0",
-																					  "HTTP/3.0"};
-		return version_strings[static_cast<std::size_t>(version_)];
+		return version_strings[static_cast<std::size_t>(vers)];
 	}
 
-	/*
-	 * Holds the fields from an HTTP request line.
-	 *
-	 * uri_ is a non-owning view of the request target. It remains valid only
-	 * while the underlying text remains alive. Default construction leaves
-	 * method_ and version_ at their first enumerator values and uri_ empty.
-	 */
 	struct request_line
 	{
-		http::method method_{};
-		std::string_view uri_{};
-		http::version version_{};
+		http::method http_method{};
+		std::string_view req_target{};
+		http::version http_version{};
 	};
 
-	/*
-	 * Holds the fields from an HTTP response status line.
-	 *
-	 * reason_phrase_ is a non-owning view of the associated status phrase.
-	 * Default construction leaves version_ invalid and status_code_ at zero;
-	 * reason_phrase_ does not refer to backing storage until initialized.
-	 */
 	struct status_line
 	{
-		http::version version_{};
-		std::uint16_t status_code_{};
-		std::string_view reason_phrase_{};
+		http::version http_version{};
+		std::uint16_t resp_status_code{};
+		std::string_view resp_reason_phrase{};
 	};
 
-	/*
-	 * Stores HTTP header names and values as parallel view sequences.
-	 *
-	 * The name_ and value_ elements at the same index form one header pair.
-	 * All views are non-owning, so the backing text must remain alive while
-	 * the vectors are in use. The vectors do not imply any ordering policy.
-	 */
-	struct headers
+	struct header_field
 	{
-		std::vector<std::string_view> name_{};
-		std::vector<std::string_view> value_{};
+		std::string_view name{};
+		std::string_view value{};
 	};
 
-	/*
-	 * Provides non-owning binary storage for an HTTP message body.
-	 *
-	 * std::span<std::byte> preserves byte-oriented access without interpreting
-	 * body contents as text or allocating or owning memory.
-	 */
-	using http_body = std::span<std::byte>;
+	using headers_view = std::span<const http::header_field>;
+
+	using body_view = std::span<const std::byte>;
 
 } // namespace lynx::http
